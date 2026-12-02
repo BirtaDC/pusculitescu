@@ -358,7 +358,7 @@ function calc(s,today,extra){
   const cardBy={},cashBy={};mem.forEach(m=>{cardBy[m.id]=xfer[m.id]||0;cashBy[m.id]=0;});
   s.tx.forEach(t=>{if(t.type==='cash'&&t.date>=s.settings.cycleStart){if(cardBy[t.from]!==undefined)cardBy[t.from]-=t.amount;if(cashBy[t.to]!==undefined)cashBy[t.to]+=t.amount;}
     if(t.type==='transfer'&&t.date>=s.settings.cycleStart){if(t.fa==='cash'&&cashBy[t.from]!==undefined)cashBy[t.from]-=t.amount;if(t.ta==='cash'&&cashBy[t.to]!==undefined)cashBy[t.to]+=t.amount;}});
-  s.incomes.forEach(i=>{if(i.received&&i.kind!=='draw')cardBy[kk(i.who)]+=i.amount;});
+  s.incomes.forEach(i=>{if(i.received&&i.kind!=='draw'){if(i.cash)cashBy[kk(i.who)]+=i.amount;else cardBy[kk(i.who)]+=i.amount;}});
   act.forEach(f=>{if(f.paid!=null){if(f.cash)cashBy[kk(f.who)]-=f.paid;else cardBy[kk(f.who)]-=f.paid;}});
   s.rates.forEach(r=>{cardBy[kk(r.who)]-=(r.paidNow||0);});
   cyc.forEach(t=>{if(t.cash)cashBy[kk(t.who)]-=t.amount;else cardBy[kk(t.who)]-=t.amount;});
@@ -417,6 +417,24 @@ function setReceived(s,i,on){
   }
   i.received=on;if(on)i.expect=null;
 }
+function cardLedger(s){
+  const cards=s.cards||[];if(!cards.length)return null;
+  const main=(cards.find(c=>c.main)||cards[0]).id;const ids={};cards.forEach(c=>{ids[c.id]=1;});
+  const cd=x=>ids[x]?x:main;const cs=s.settings.cycleStart;
+  const flow={};cards.forEach(c=>{flow[c.id]=0;});
+  (s.incomes||[]).forEach(i=>{if(!i.received||i.cash||i.kind==='draw'||i.carry||(i.kind==='once'&&/^rămas din luna trecută/i.test(i.name||'')))return;flow[cd(i.card)]+=i.amount;});
+  (s.fixed||[]).forEach(f=>{if(f.active!==false&&f.paid!=null&&!f.cash)flow[cd(f.card)]-=f.paid;});
+  (s.rates||[]).forEach(r=>{flow[cd(r.card)]-=(r.paidNow||0);});
+  (s.tx||[]).forEach(t=>{
+    if(t.type==='transfer'){if(t.date<cs)return;if((t.fa||'card')==='card')flow[cd(t.cf)]-=t.amount;if((t.ta||'card')==='card')flow[cd(t.ct)]+=t.amount;return;}
+    if(t.type==='cash'){if(t.date>=cs)flow[cd(t.card)]-=t.amount;return;}
+    if(t.cash&&!t.refund)return;
+    if(t.refund){if(t.cash)return;const e=(t.date>=cs?-t.amount:0)+((t.refunded&&t.refunded>=cs)?t.amount:0);flow[cd(t.card)]+=e;return;}
+    if(t.date>=cs)flow[cd(t.card)]-=t.amount;});
+  (s.funds||[]).forEach(f=>{const a=f.doneAmt||0;if(a>0&&!f.onCard)flow[cd(f.card)]-=a;});
+  const bal={};cards.forEach(c=>{bal[c.id]=Math.round(((c.open||0)+flow[c.id])*100)/100;});
+  return {bal:bal,flow:flow,main:main};
+}
 function autoPayDue(s,today){
   let ch=false;const st=parseISO(s.settings.cycleStart);
   (s.fixed||[]).forEach(f=>{
@@ -429,6 +447,7 @@ function autoPayDue(s,today){
 function startNewCycle(s,today,receivedIds,expects){
   expects=expects||{};
   const old=calc(s,today);const T=Math.max(0,old.remain-old.fundsDone);
+  {const L0=cardLedger(s);if(L0)s.cards.forEach(c=>{c.open=L0.bal[c.id];});}
   const wts=s.household.members.map(m=>Math.max(0,(old.cardBy[m.id]||0)+(old.cashBy[m.id]||0)));const ws=wts.reduce((a,b)=>a+b,0);
   const carries=[];if(T>=0.01)s.household.members.forEach((m,k)=>{const a=ws>0?T*wts[k]/ws:(k===0?T:0);if(a>=0.01)carries.push({id:'c'+m.id,name:'Rămas din luna trecută',carry:true,amount:Math.round(a*100)/100,day:null,received:true,who:m.id,mayDelay:false,kind:'once',carry:true});});
   if(!s.hist)s.hist=[];
@@ -474,7 +493,7 @@ function load(){
   try{const raw=localStorage.getItem(KEY);if(raw){const o=JSON.parse(raw);if(o&&o.v===2){migrate(o);return o;}}}catch(e){}
   return seed();
 }
-function migrate(o){if(!o.hist)o.hist=[];if(!o.annual)o.annual=[];try{if(!localStorage.getItem('plic-fx14')){localStorage.setItem('plic-fx14','1');if(o.hist.length&&o.incomes)o.incomes=o.incomes.filter(i=>!/^sold de pornire/i.test(i.name||''));}}catch(e){}if(!o.quick)o.quick=[];(o.funds||[]).forEach(f=>{if(f.doneAmt===undefined){f.doneAmt=f.done?(f.monthly||0):null;}delete f.done;if(f.where===undefined)f.where='';});return o;}
+function migrate(o){if(!o.hist)o.hist=[];if(!o.cards)o.cards=[];if(!o.annual)o.annual=[];try{if(!localStorage.getItem('plic-fx14')){localStorage.setItem('plic-fx14','1');if(o.hist.length&&o.incomes)o.incomes=o.incomes.filter(i=>!/^sold de pornire/i.test(i.name||''));}}catch(e){}if(!o.quick)o.quick=[];(o.funds||[]).forEach(f=>{if(f.doneAmt===undefined){f.doneAmt=f.done?(f.monthly||0):null;}delete f.done;if(f.where===undefined)f.where='';});return o;}
 function save(){try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}}
 function commit(){save();render();schedule();}
 
@@ -774,7 +793,9 @@ function vHome(c){
   const nRate=S.rates.filter(r=>rateDue(r)>0).length;
   const sv=c.fundsDue>0?'<div class="sub" style="color:var(--ink);margin-top:6px">În plus: '+fmt(c.fundsDue)+' lei de pus deoparte în pușculițe</div>':'';
   let split='';
-  if(multi()){split='<div style="border-top:1px solid rgba(127,127,127,.3);margin-top:8px">'+M().map(m=>'<div class="lg"><span>Pe card '+esc(m.name)+' <small>(de oprit '+fmt(c.holdCard[m.id]||0)+')</small></span><b>'+fmt(c.cardBy[m.id]||0)+'</b></div>'+((c.cashBy[m.id]||0)!==0?'<div class="lg"><span>Numerar '+esc(m.name)+'</span><b>'+fmt(c.cashBy[m.id])+'</b></div>':'')).join('')+'</div>';}
+  const CL=cardLedger(S);
+  if(CL){const hs=sum(M(),m=>c.holdCard[m.id]||0);split='<div style="border-top:1px solid rgba(127,127,127,.3);margin-top:8px">'+S.cards.map(cd=>'<div class="lg"'+(cd.id===CL.main&&CL.bal[cd.id]<hs-0.005?' style="color:#d33"':'')+'><span>'+(cd.id===CL.main&&CL.bal[cd.id]<hs-0.005?'⚠️ ':'')+esc(cd.name)+(cd.id===CL.main?' ★ <small>(de oprit '+fmt(hs)+' · '+(CL.bal[cd.id]<hs-0.005?'lipsesc '+fmt(hs-CL.bal[cd.id])+' lei':'rămas liber pe card '+fmt(CL.bal[cd.id]-hs))+')</small>':'')+'</span><b>'+fmt(CL.bal[cd.id])+'</b></div>').join('')+M().map(m=>((c.cashBy[m.id]||0)!==0?'<div class="lg"><span>Numerar'+(multi()?' '+esc(m.name):'')+'</span><b>'+fmt(c.cashBy[m.id])+'</b></div>':'')).join('')+(CL.bal[CL.main]<hs-0.005?'<div class="note" style="color:#d33">Pe cardul principal nu ajung banii pentru plățile din ciclu. Mută încă '+fmt(hs-CL.bal[CL.main])+' lei pe el (din alt card sau din numerar) ca să nu ți se refuze o plată automată.</div>':'')+'<button class="link" data-action="cardsSheet">💳 Carduri</button></div>';}
+  else if(multi()){split='<div style="border-top:1px solid rgba(127,127,127,.3);margin-top:8px">'+M().map(m=>'<div class="lg"><span>Pe card '+esc(m.name)+' <small>(de oprit '+fmt(c.holdCard[m.id]||0)+')</small></span><b>'+fmt(c.cardBy[m.id]||0)+'</b></div>'+((c.cashBy[m.id]||0)!==0?'<div class="lg"><span>Numerar '+esc(m.name)+'</span><b>'+fmt(c.cashBy[m.id])+'</b></div>':'')).join('')+'</div>';}
   h+='<section class="card holdcard"><div class="eyebrow" style="color:var(--hold)">De oprit pe card</div><div class="n">'+fmt(c.hold)+' lei</div><div class="sub" style="color:var(--ink)">'+nFixed+' facturi și abonamente ('+fmt(c.fixedDue)+') · '+nRate+' rate ('+fmt(c.rateDue)+')'+(c.annDue>0?' · taxe anuale ('+fmt(c.annDue)+')':'')+'</div>'+sv+split+'</section>';
 
   const fc=forecast(S,c.next);ui.fc=fc;
@@ -961,7 +982,7 @@ function vChelt(c){
   list.forEach(t=>{
     const d=parseISO(t.date);
     if(t.type==='cash'){h+='<div class="row"><button class="rowmain" data-action="editTx" data-id="'+t.id+'"><span class="t">Retragere numerar</span><span class="s">'+esc(memberName(t.from))+(t.to!==t.from?' → '+esc(memberName(t.to)):'')+' · '+shortDate(d)+(t.note?' · '+esc(t.note):'')+'</span></button><span class="amt">💵 '+fmt(t.amount)+'</span></div>';return;}
-    if(t.type==='transfer'){h+='<div class="row"><button class="rowmain" data-action="editTx" data-id="'+t.id+'"><span class="t">Transfer '+esc(memberName(t.from))+(t.fa==='cash'?' (numerar)':'')+' → '+esc(memberName(t.to))+(t.ta==='cash'?' (numerar)':'')+'</span><span class="s">'+esc(t.note||'între conturi')+' · '+shortDate(d)+'</span></button>'+'<span class="amt">↔ '+fmt(t.amount)+'</span>'+'</div>';return;}
+    if(t.type==='transfer'){h+='<div class="row"><button class="rowmain" data-action="editTx" data-id="'+t.id+'"><span class="t">'+(t.from===t.to&&t.cf&&t.ct&&t.fa!=='cash'&&t.ta!=='cash'?'Mutare '+esc(cardName(t.cf))+' → '+esc(cardName(t.ct)):'Transfer '+esc(memberName(t.from))+(t.fa==='cash'?' (numerar)':'')+' → '+esc(memberName(t.to))+(t.ta==='cash'?' (numerar)':''))+'</span><span class="s">'+esc(t.note||'între conturi')+' · '+shortDate(d)+'</span></button>'+'<span class="amt">↔ '+fmt(t.amount)+'</span>'+'</div>';return;}
     h+='<div class="row"><button class="rowmain" data-action="editTx" data-id="'+t.id+'"><span class="t">'+(t.img?'📷 ':'')+esc(t.note||t.cat)+'</span><span class="s">'+catEm(t.cat)+esc(t.cat)+(t.refund?' · ↩ '+(t.refunded?'primit înapoi':'de primit înapoi'):'')+' · '+shortDate(d)+(t.cur&&t.cur!=='RON'?' · '+fmt(t.curAmt)+' '+t.cur:'')+(multi()?' · '+esc(memberName(t.who)):'')+'</span></button><span class="amt">−'+fmt(t.amount)+'</span></div>';
   });
   const rec=[];
@@ -986,8 +1007,8 @@ function vMai(c){
   h+='<button class="link" data-action="editIncome" data-id="new">+ Adaugă venit</button><button class="link" data-action="addStart">+ Sold de pornire (banii de pe card dinainte de salariu)</button><button class="link" data-action="addOnce">+ Bani primiți ocazional (bonus, cadou)</button></section>';
   h+='<div class="sec"><h3>Ciclul de salariu</h3></div><section class="card"><div class="two"><div class="fld"><label for="s_pay">Ziua principală</label><input id="s_pay" inputmode="numeric" value="'+S.settings.payday+'"></div><div class="fld"><label for="s_grace">Zile de grație</label><input id="s_grace" inputmode="numeric" value="'+S.settings.grace+'"></div></div><div class="note" style="margin:8px 0 12px">Ziua principală e ziua în care se închide ciclul, de obicei ziua salariului. Zilele de grație sunt câte zile ești dispus să aștepți dacă un salariu întârzie.</div><div class="actions"><button class="btn" data-action="saveSettings">Salvează</button><button class="btn ghost" data-action="newCycle">Începe ciclul nou</button></div></section>';
   h+='<div class="sec"><h3>Gospodărie</h3><span>'+M().length+' '+(M().length===1?'membru':'membri')+'</span></div><section class="card">'+M().map(m=>'<div class="row"><button class="rowmain" data-action="editMember" data-id="'+m.id+'"><span class="t">'+esc(m.name)+'</span><span class="s">'+fmt(sum(S.incomes.filter(i=>i.who===m.id),i=>i.amount))+' lei venit lunar'+(sync.hid?(m.uid?' · cont conectat':' · fără cont conectat'):'')+'</span></button></div>').join('')+'<div class="fld" style="margin-top:8px"><label for="s_mem">Adaugă un membru (partener sau alt adult cu venit)</label><div class="actions"><input id="s_mem" class="inl" placeholder="Nume" style="flex:2"><button class="btn" data-action="addMember">Adaugă</button></div></div><div class="note" style="margin-top:8px">Calculul se face pe totalul gospodăriei. În prototip, membrii se văd doar pe acest telefon. Invitarea unui partener cu cont propriu vine în versiunea cu server.</div></section>';
-  h+='<div class="sec"><h3>Despre</h3></div><section class="card"><div class="row"><span class="t">Pușculițescu</span><span class="amt">versiunea 23 · nov 2026</span></div><div class="fld" style="margin-top:10px"><label for="f_theme">Aspect</label><select id="f_theme">'+(()=>{let t='auto';try{t=localStorage.getItem('plic-theme')||'auto';}catch(e){}return [['auto','Automat (ca telefonul)'],['light','Luminos'],['dark','Întunecat']].map(o=>'<option value="'+o[0]+'"'+(o[0]===t?' selected':'')+'>'+o[1]+'</option>').join('');})()+'</select></div><button class="link" data-action="tour">Cum funcționează aplicația</button><button class="link" data-action="privacy">Confidențialitate și date</button>'+(SUPPORT_EMAIL?'<a class="link" href="mailto:'+SUPPORT_EMAIL+'?subject=Pu%C8%99ocu%C8%9Bescu">Scrie-ne o părere</a>':'')+'</section>';
-  h+='<div class="sec"><h3>Datele tale</h3></div><section class="card"><div class="actions"><button class="btn ghost" data-action="histSheet">📊 Istoric</button><button class="btn ghost" data-action="closeMonth">📘 Rezumatul lunii trecute</button><button class="btn ghost" data-action="bakSheet">💾 Copii de rezervă</button><button class="btn ghost" data-action="yearSheet">📆 Rezumat pe an</button><button class="btn ghost" data-action="fcSheet">🔮 Previziune buget</button><button class="btn ghost" data-action="bankSheet">🏦 Importă extras bancar</button><button class="btn ghost" data-action="calSheet">🗓️ Calendar cheltuieli</button><button class="btn ghost" data-action="fxSheet">💱 Convertor valutar</button><button class="btn ghost" data-action="weekSheet">📈 Rezumat săptămânal</button><button class="btn ghost" data-action="pushSheet">🔔 Memento-uri de scadență</button><button class="btn ghost" data-action="exportCsv">Export Excel</button><button class="btn ghost" data-action="exportData">Copie de rezervă</button><button class="btn ghost" data-action="importSheet">Importă</button></div>'+(sync.hid?'<div class="note" style="margin-top:10px">Datele sunt sincronizate în cloud. Dacă imporți, se înlocuiesc datele gospodăriei pentru amândoi.</div></section>':'<div class="actions" style="margin-top:10px"><button class="btn ghost" data-action="setupAsk">Gospodărie nouă, de la zero</button></div><div class="actions" style="margin-top:10px"><button class="btn danger" data-action="resetAsk">Revino la datele inițiale</button></div><div class="note" style="margin-top:10px">Datele rămân în browserul acestui telefon. Exportă-le periodic ca să nu le pierzi.</div></section>');
+  h+='<div class="sec"><h3>Despre</h3></div><section class="card"><div class="row"><span class="t">Pușculițescu</span><span class="amt">versiunea 25 · nov 2026</span></div><div class="fld" style="margin-top:10px"><label for="f_theme">Aspect</label><select id="f_theme">'+(()=>{let t='auto';try{t=localStorage.getItem('plic-theme')||'auto';}catch(e){}return [['auto','Automat (ca telefonul)'],['light','Luminos'],['dark','Întunecat']].map(o=>'<option value="'+o[0]+'"'+(o[0]===t?' selected':'')+'>'+o[1]+'</option>').join('');})()+'</select></div><button class="link" data-action="tour">Cum funcționează aplicația</button><button class="link" data-action="privacy">Confidențialitate și date</button>'+(SUPPORT_EMAIL?'<a class="link" href="mailto:'+SUPPORT_EMAIL+'?subject=Pu%C8%99ocu%C8%9Bescu">Scrie-ne o părere</a>':'')+'</section>';
+  h+='<div class="sec"><h3>Datele tale</h3></div><section class="card"><div class="actions"><button class="btn ghost" data-action="cardsSheet">💳 Carduri</button><button class="btn ghost" data-action="histSheet">📊 Istoric</button><button class="btn ghost" data-action="closeMonth">📘 Rezumatul lunii trecute</button><button class="btn ghost" data-action="bakSheet">💾 Copii de rezervă</button><button class="btn ghost" data-action="yearSheet">📆 Rezumat pe an</button><button class="btn ghost" data-action="fcSheet">🔮 Previziune buget</button><button class="btn ghost" data-action="bankSheet">🏦 Importă extras bancar</button><button class="btn ghost" data-action="calSheet">🗓️ Calendar cheltuieli</button><button class="btn ghost" data-action="fxSheet">💱 Convertor valutar</button><button class="btn ghost" data-action="weekSheet">📈 Rezumat săptămânal</button><button class="btn ghost" data-action="pushSheet">🔔 Memento-uri de scadență</button><button class="btn ghost" data-action="exportCsv">Export Excel</button><button class="btn ghost" data-action="exportData">Copie de rezervă</button><button class="btn ghost" data-action="importSheet">Importă</button></div>'+(sync.hid?'<div class="note" style="margin-top:10px">Datele sunt sincronizate în cloud. Dacă imporți, se înlocuiesc datele gospodăriei pentru amândoi.</div></section>':'<div class="actions" style="margin-top:10px"><button class="btn ghost" data-action="setupAsk">Gospodărie nouă, de la zero</button></div><div class="actions" style="margin-top:10px"><button class="btn danger" data-action="resetAsk">Revino la datele inițiale</button></div><div class="note" style="margin-top:10px">Datele rămân în browserul acestui telefon. Exportă-le periodic ca să nu le pierzi.</div></section>');
   return h;
 }
 
@@ -1028,10 +1049,24 @@ function sheetCatalog(){
   h+='<div class="actions"><button class="btn" data-action="customFixed">Altă plată, scrisă de mine</button><button class="btn ghost" data-action="close">Anulează</button></div>';
   openSheet(h);
 }
+function cardSelHtml(idn,v,label){const C=S.cards||[];if(C.length<2)return '';const main=(C.find(c=>c.main)||C[0]).id;const cur=C.some(c=>c.id===v)?v:main;
+  return '<div class="fld"><label for="'+idn+'">'+label+'</label><select id="'+idn+'">'+C.map(c=>'<option value="'+c.id+'"'+(c.id===cur?' selected':'')+'>'+esc(c.name)+(c.id===main?' (principal)':'')+'</option>').join('')+'</select></div>';}
+const cardVal=idn=>{const e=document.getElementById(idn);return e?e.value:undefined;};
+const cardName=id=>{const c=(S.cards||[]).find(x=>x.id===id);return c?c.name:'';};
+function sheetCards(){
+  const L=cardLedger(S);const C=S.cards||[];
+  const rows=C.map(c=>'<div class="row"><button class="rowmain" data-action="editCard" data-id="'+c.id+'"><span class="t">'+esc(c.name)+(L&&L.main===c.id?' ★':'')+'</span><span class="s">'+(L&&L.main===c.id?'card principal (de aici se opresc banii pentru plăți)':'apasă ca să corectezi suma')+'</span></button><span class="amt"'+(L&&L.bal[c.id]<0?' style="color:#d33"':'')+'>'+fmt(L?L.bal[c.id]:0)+'</span></div>').join('');
+  openSheet('<h2>Carduri</h2><div class="note">Adaugă cardurile tale (BRD, Salt, Revolut…) cu suma de pe fiecare. La venituri și cheltuieli alegi de pe ce card au intrat sau au plecat. Soldul fiecărui card se calculează singur. Dacă nu se potrivește cu banca, apasă pe card și pune suma corectă. „Card principal” este cel din care plătești abonamente și rate: pe el se calculează „de oprit”.</div>'+(rows||'<div class="empty">Niciun card adăugat.</div>')+'<div class="actions"><button class="btn" data-action="editCard" data-id="new">+ Adaugă card</button>'+(C.length>1?'<button class="btn ghost" data-action="addXfer">↔ Mută bani între carduri</button>':'')+'<button class="btn ghost" data-action="close">Închide</button></div>');
+}
+function sheetCard(id){
+  const C=S.cards||[];const L=cardLedger(S);
+  const c=id==='new'?{name:'',main:C.length===0}:C.find(x=>x.id===id);if(!c)return;
+  openSheet('<h2>'+(id==='new'?'Card nou':'Editează cardul')+'</h2>'+fld('f_name','Nume',c.name,'data-focus placeholder="ex. BRD, Salt, Revolut"')+fld('f_bal','Suma de pe card acum (lei)',id==='new'?'':(L?L.bal[c.id]:''),'inputmode="decimal"')+'<label class="check"><input type="checkbox" id="f_main"'+(c.main?' checked':'')+'>Card principal (abonamente, rate, taxe)</label>'+btns('saveCard',id,'delCard'));
+}
 function sheetFixed(id,tpl){
   const f=id==='new'?Object.assign({name:'',cat:'',est:'',paid:null,who:meId(),auto:false,until:''},tpl||{}):S.fixed.find(x=>x.id===id);
   const cats=[...new Set(S.fixed.map(x=>x.cat))];
-  openSheet('<h2>'+(id==='new'?'Plată recurentă nouă':'Editează plata')+'</h2>'+fld('f_name','Nume',f.name,id==='new'&&f.name?'':'data-focus')+fld('f_cat','Categorie',f.cat,'list="cats"')+'<datalist id="cats">'+cats.map(c=>'<option value="'+esc(c)+'">').join('')+'</datalist><div class="two">'+fld('f_est','Sumă estimată',f.cur&&f.cur!=='RON'?f.curAmt:f.est,'inputmode="decimal"'+(id==='new'&&f.name?' data-focus':''))+fld('f_paid','Sumă plătită',f.paid==null?'':(f.cur&&f.cur!=='RON'&&f.paidCur!=null?f.paidCur:f.paid),'inputmode="decimal" placeholder="neplătit"')+'</div>'+curSel(f)+whoSel(f.who,'Cine o plătește')+'<label class="check"><input type="checkbox" id="f_cash"'+(f.cash?' checked':'')+'>O plătesc de obicei în numerar (scade din numerar, nu din card)</label>'+fld('f_due','Ziua scadenței din lună (opțional, pentru memento)',f.due||'','inputmode="decimal"')+'<label class="check"><input type="checkbox" id="f_var"'+((id==='new'?VARY_RE.test(f.name||''):f.varies)?' checked':'')+'>Suma variază (te întreb cât ai plătit de fapt, la bifare)</label><label class="check"><input type="checkbox" id="f_auto"'+(f.auto?' checked':'')+'>Se plătește automat din venit (apare bifată în fiecare ciclu nou)</label><div class="fld"><label for="f_until">Până în (opțional, ex. ultima lună de plată)</label><input id="f_until" type="month" value="'+esc(f.until||'')+'"></div><label class="check"><input type="checkbox" id="f_skip"'+(f.skipNext?' checked':'')+'>Nu o mai continua din ciclul următor</label>'+fld('f_fnote','Notiță (opțional, o văd toți din gospodărie)',f.note||'','placeholder="ex. contractul se termină în martie"')+btns('saveFixed',id,'delFixed'));
+  openSheet('<h2>'+(id==='new'?'Plată recurentă nouă':'Editează plata')+'</h2>'+fld('f_name','Nume',f.name,id==='new'&&f.name?'':'data-focus')+fld('f_cat','Categorie',f.cat,'list="cats"')+'<datalist id="cats">'+cats.map(c=>'<option value="'+esc(c)+'">').join('')+'</datalist><div class="two">'+fld('f_est','Sumă estimată',f.cur&&f.cur!=='RON'?f.curAmt:f.est,'inputmode="decimal"'+(id==='new'&&f.name?' data-focus':''))+fld('f_paid','Sumă plătită',f.paid==null?'':(f.cur&&f.cur!=='RON'&&f.paidCur!=null?f.paidCur:f.paid),'inputmode="decimal" placeholder="neplătit"')+'</div>'+curSel(f)+whoSel(f.who,'Cine o plătește')+'<label class="check"><input type="checkbox" id="f_cash"'+(f.cash?' checked':'')+'>O plătesc de obicei în numerar (scade din numerar, nu din card)</label>'+cardSelHtml('f_card',f.card,'De pe ce card se plătește')+fld('f_due','Ziua scadenței din lună (opțional, pentru memento)',f.due||'','inputmode="decimal"')+'<label class="check"><input type="checkbox" id="f_var"'+((id==='new'?VARY_RE.test(f.name||''):f.varies)?' checked':'')+'>Suma variază (te întreb cât ai plătit de fapt, la bifare)</label><label class="check"><input type="checkbox" id="f_auto"'+(f.auto?' checked':'')+'>Se plătește automat din venit (apare bifată în fiecare ciclu nou)</label><div class="fld"><label for="f_until">Până în (opțional, ex. ultima lună de plată)</label><input id="f_until" type="month" value="'+esc(f.until||'')+'"></div><label class="check"><input type="checkbox" id="f_skip"'+(f.skipNext?' checked':'')+'>Nu o mai continua din ciclul următor</label>'+fld('f_fnote','Notiță (opțional, o văd toți din gospodărie)',f.note||'','placeholder="ex. contractul se termină în martie"')+btns('saveFixed',id,'delFixed'));
 }
 function sheetPaid(id){
   const f=S.fixed.find(x=>x.id===id);const fc=!!(f.cur&&f.cur!=='RON');
@@ -1046,7 +1081,7 @@ function sheetRate(id){
 function sheetFund(id,tpl){
   const f=id==='new'?Object.assign({name:'',where:'',monthly:'',saved:0,doneAmt:null,goal:''},tpl||{}):S.funds.find(x=>x.id===id);
   const total=id==='new'?(f.saved||0):fundTotal(f);
-  openSheet('<h2>'+(id==='new'?'Pușculiță nouă':'Editează pușculița')+'</h2>'+fld('f_name','Nume',f.name,f.name?'':'data-focus')+fld('f_where','Unde ții banii (opțional)',f.where||'','list="wh" placeholder="ex. Cont de economii"')+'<datalist id="wh">'+WHERE_OPTS.map(w=>'<option value="'+esc(w)+'">').join('')+'</datalist>'+(multi()?whoSel(f.who||meId(),'Din cardul cui se pun deoparte'):'')+'<label class="check"><input type="checkbox" id="f_oncard"'+(f.onCard?' checked':'')+'>Banii rămân pe același card (nu ies din cont)</label><div class="two">'+fld('f_monthly','Pui deoparte pe lună',f.monthly,'inputmode="decimal"'+(f.name?' data-focus':''))+fld('f_goal','Țintă (opțional)',f.goal||'','inputmode="decimal"')+'</div>'+fld('f_gdate','Vrei să ajungi la țintă până la (opțional)',f.goalDate||'','type="date"')+fld('f_saved','Strâns în total, inclusiv luna asta',total,'inputmode="decimal"')+(id!=='new'&&fundTotal(f)>0?'<button class="btn ghost" style="width:100%;margin:6px 0" data-action="fundWd" data-id="'+id+'">Scoate bani din pușculiță</button>':'')+fld('f_fnote','Notiță (opțional)',f.note||'')+btns('saveFund',id,'delFund'));
+  openSheet('<h2>'+(id==='new'?'Pușculiță nouă':'Editează pușculița')+'</h2>'+fld('f_name','Nume',f.name,f.name?'':'data-focus')+fld('f_where','Unde ții banii (opțional)',f.where||'','list="wh" placeholder="ex. Cont de economii"')+'<datalist id="wh">'+WHERE_OPTS.map(w=>'<option value="'+esc(w)+'">').join('')+'</datalist>'+(multi()?whoSel(f.who||meId(),'Din cardul cui se pun deoparte'):'')+'<label class="check"><input type="checkbox" id="f_oncard"'+(f.onCard?' checked':'')+'>Banii rămân pe același card (nu ies din cont)</label><div class="two">'+fld('f_monthly','Pui deoparte pe lună',f.monthly,'inputmode="decimal"'+(f.name?' data-focus':''))+fld('f_goal','Țintă (opțional)',f.goal||'','inputmode="decimal"')+'</div>'+fld('f_gdate','Vrei să ajungi la țintă până la (opțional)',f.goalDate||'','type="date"')+fld('f_saved','Suma din pușculiță acum (ce aveai deja nu se scade din ciclu)',total,'inputmode="decimal"')+'<div class="note">Dacă ai deja bani puși deoparte (ex. 40 lei în contul de economii), scrie-i aici. Rămân în pușculiță ca bază și nu se scad din „Liber”. Doar suma lunară de mai sus se oprește din venit.</div>'+(id!=='new'&&fundTotal(f)>0?'<button class="btn ghost" style="width:100%;margin:6px 0" data-action="fundWd" data-id="'+id+'">Scoate bani din pușculiță</button>':'')+fld('f_fnote','Notiță (opțional)',f.note||'')+btns('saveFund',id,'delFund'));
 }
 function sheetFundCatalog(){
   openSheet('<h2>Ce pușculiță vrei?</h2><div class="note">Alege o idee sau scrie-ți propria pușculiță. Suma lunară și ținta se setează după.</div><div class="fld"><div class="chips">'+FUND_SUGGEST.map((n,i)=>'<button class="pill" data-action="pickFundTpl" data-i="'+i+'">'+esc(n)+'</button>').join('')+'</div></div><div class="actions"><button class="btn" data-action="customFund">Altă pușculiță</button><button class="btn ghost" data-action="close">Anulează</button></div>');
@@ -1059,6 +1094,12 @@ function sheetGot(id){
   const i=S.incomes.find(x=>x.id===id);
   openSheet('<h2>Cât a intrat?</h2><div class="note">'+esc(i.name)+' · estimat '+fmt(i.amount)+' lei. Pune suma reală; ea intră în calcul.</div><div class="fld"><label for="f_amt">Suma încasată (lei)</label><input id="f_amt" class="amtin" inputmode="decimal" value="'+esc(i.amount)+'" data-focus></div><div class="actions"><button class="btn" data-action="saveGot" data-id="'+id+'">A intrat</button><button class="btn ghost" data-action="close">Anulează</button></div>');
 }
+function accSel(i){
+  const C=S.cards||[];const main=(C.find(c=>c.main)||C[0]||{id:'card'}).id;
+  const cur=i.cash?'cash':(C.some(c=>c.id===i.card)?i.card:main);
+  const opts=(C.length?C.map(c=>[c.id,'Pe card: '+c.name+(c.id===main&&C.length>1?' (principal)':'')]):[['card','Pe card']]).concat([['cash','Numerar (în mână)']]);
+  return '<div class="fld"><label for="f_acct">Banii au intrat</label><select id="f_acct">'+opts.map(o=>'<option value="'+o[0]+'"'+(o[0]===cur?' selected':'')+'>'+esc(o[1])+'</option>').join('')+'</select></div>';
+}
 function sheetIncome(id,pre){
   const i=id==='new'?{name:pre==='once'?'':(pre==='start'?'Sold de pornire':'Salariu'),amount:'',day:'',received:pre==='once'||pre==='start',who:meId(),mayDelay:false,kind:pre==='start'?'once':(pre||'salary')}:S.incomes.find(x=>x.id===id);
   const kind=i.kind||'salary';
@@ -1067,7 +1108,7 @@ function sheetIncome(id,pre){
   const fu=kind==='draw'?S.funds.find(f=>f.id===i.fundId):null;
   const run=fu&&i.amount>0?'<div class="note">Cu '+fmt(fundTotal(fu))+' lei și '+fmt(i.amount)+' lei pe lună ajungi pentru ~'+Math.floor(fundTotal(fu)/i.amount)+' luni.</div>':'';
   const kindBox='<div class="fld"><label for="f_kind">Fel de venit</label><select id="f_kind">'+kopt+'</select></div><div class="fld" id="fkbox"'+(kind==='draw'?'':' hidden')+'><label for="f_fund">Din ce pușculiță</label>'+(S.funds.length?'<select id="f_fund">'+fopt+'</select>':'<div class="note">Creează întâi o pușculiță (ex. Economii) în tabul Pușculițe.</div>')+'</div>'+run;
-  openSheet('<h2>'+(id==='new'?(pre==='once'?'Bani primiți':(pre==='start'?'Sold de pornire':'Venit nou')):'Editează venitul')+'</h2>'+kindBox+fld('f_name',kind==='once'?'De la cine / ce este':'Nume',i.name,'data-focus'+(kind==='once'?' placeholder="ex. Mama, bonus"':''))+'<div class="two">'+fld('f_amt',kind==='once'?'Suma (lei)':'Sumă lunară (lei)',i.amount,'inputmode="decimal"')+fld('f_day','Ziua în care intră',i.day||'','inputmode="numeric" placeholder="opțional"')+'</div>'+whoSel(i.who,'Al cui este')+'<label class="check"><input type="checkbox" id="f_rec"'+(i.received?' checked':'')+'>Încasat în ciclul curent</label><label class="check"><input type="checkbox" id="f_late"'+(i.mayDelay?' checked':'')+'>Poate întârzia (apare în previziunea de întârziere)</label>'+(kind==='once'?'':fld('f_expect','Se așteaptă pe (dacă a întârziat)',i.expect||'','type="date"'))+btns('saveIncome',id,'delIncome'));
+  openSheet('<h2>'+(id==='new'?(pre==='once'?'Bani primiți':(pre==='start'?'Sold de pornire':'Venit nou')):'Editează venitul')+'</h2>'+kindBox+fld('f_name',kind==='once'?'De la cine / ce este':'Nume',i.name,'data-focus'+(kind==='once'?' placeholder="ex. Mama, bonus"':''))+'<div class="two">'+fld('f_amt',kind==='once'?'Suma (lei)':'Sumă lunară (lei)',i.amount,'inputmode="decimal"')+fld('f_day','Ziua în care intră',i.day||'','inputmode="numeric" placeholder="opțional"')+'</div>'+whoSel(i.who,'Al cui este')+accSel(i)+'<label class="check"><input type="checkbox" id="f_rec"'+(i.received?' checked':'')+'>Încasat în ciclul curent</label><label class="check"><input type="checkbox" id="f_late"'+(i.mayDelay?' checked':'')+'>Poate întârzia (apare în previziunea de întârziere)</label>'+(kind==='once'?'':fld('f_expect','Se așteaptă pe (dacă a întârziat)',i.expect||'','type="date"'))+btns('saveIncome',id,'delIncome'));
 }
 const catEm=n=>{const b=S.budgets.find(x=>x.name===n);return b&&b.emoji?esc(b.emoji)+' ':'';};
 const EMO=['🛒','🐱','🐶','🚗','⛽','👕','🏠','💊','🎓','🎁','☕','🍽️','🎮','✈️','💡','📱','🧸','💇'];
@@ -1100,7 +1141,7 @@ const IMG={db:null,
 function sheetTx(id){
   const t=id==='new'?{amount:'',cat:S.budgets[0]?S.budgets[0].name:'Altele',note:'',who:meId()}:S.tx.find(x=>x.id===id);
   const cats=S.budgets.map(b=>b.name);if(cats.indexOf(t.cat)<0)cats.push(t.cat);
-  openSheet('<h2>'+(id==='new'?'Cheltuială nouă':'Editează cheltuiala')+'</h2><div class="fld"><label for="f_amt">Suma</label><input id="f_amt" class="amtin" inputmode="decimal" placeholder="0" value="'+esc(t.cur&&t.cur!=='RON'?t.curAmt:t.amount)+'" data-focus></div>'+curSel(t)+'<div class="fld"><span class="lab">Categorie</span><div class="chips">'+cats.map(c=>'<label class="chip"><input type="radio" name="cat" value="'+esc(c)+'"'+(c===t.cat?' checked':'')+'><span>'+catEm(c)+esc(c)+'</span></label>').join('')+'</div></div>'+fld('f_note','Notă (opțional)',t.note||'','placeholder="ex. Kaufland"')+whoSel(t.who)+'<label class="check"><input type="checkbox" id="f_cash"'+(t.cash?' checked':'')+'>Plătit cu numerar (nu scade din card)</label><div class="fld"><span class="lab">Poza bonului (rămâne doar pe acest telefon)</span><input type="file" id="f_img" accept="image/*" capture="environment"><div id="imgbox" class="note">'+(t.img?'<button class="link" data-action="viewImg" data-id="'+id+'">📷 Vezi poza salvată</button>':'')+'</div></div>'+'<label class="check"><input type="checkbox" id="f_refund"'+(t.refund?' checked':'')+'>Rambursabilă: bani dați pentru altcineva, îi primesc înapoi</label>'+fld('f_owner','Cine mi-i returnează (opțional)',t.owner||'','')+fld('f_date','Data plății (poți alege o zi din urmă)',t.date||iso(TODAY()),'type="date" max="'+iso(TODAY())+'"')+btns('saveTx',id,'delTx'));ui.pendImg=null;
+  openSheet('<h2>'+(id==='new'?'Cheltuială nouă':'Editează cheltuiala')+'</h2><div class="fld"><label for="f_amt">Suma</label><input id="f_amt" class="amtin" inputmode="decimal" placeholder="0" value="'+esc(t.cur&&t.cur!=='RON'?t.curAmt:t.amount)+'" data-focus></div>'+curSel(t)+'<div class="fld"><span class="lab">Categorie</span><div class="chips">'+cats.map(c=>'<label class="chip"><input type="radio" name="cat" value="'+esc(c)+'"'+(c===t.cat?' checked':'')+'><span>'+catEm(c)+esc(c)+'</span></label>').join('')+'</div></div>'+fld('f_note','Notă (opțional)',t.note||'','placeholder="ex. Kaufland"')+whoSel(t.who)+'<label class="check"><input type="checkbox" id="f_cash"'+(t.cash?' checked':'')+'>Plătit cu numerar (nu scade din card)</label>'+cardSelHtml('f_card',t.card,'De pe ce card (dacă plătești cu cardul)')+'<div class="fld"><span class="lab">Poza bonului (rămâne doar pe acest telefon)</span><input type="file" id="f_img" accept="image/*" capture="environment"><div id="imgbox" class="note">'+(t.img?'<button class="link" data-action="viewImg" data-id="'+id+'">📷 Vezi poza salvată</button>':'')+'</div></div>'+'<label class="check"><input type="checkbox" id="f_refund"'+(t.refund?' checked':'')+'>Rambursabilă: bani dați pentru altcineva, îi primesc înapoi</label>'+fld('f_owner','Cine mi-i returnează (opțional)',t.owner||'','')+fld('f_date','Data plății (poți alege o zi din urmă)',t.date||iso(TODAY()),'type="date" max="'+iso(TODAY())+'"')+btns('saveTx',id,'delTx'));ui.pendImg=null;
 }
 function sheetQuick(id){
   const q=id==='new'?{name:'',amount:'',cat:S.budgets[0]?S.budgets[0].name:'Altele',cash:false}:S.quick.find(x=>x.id===id);
@@ -1435,7 +1476,7 @@ function sheetXfer(id){
   const t=id==='new'?{amount:'',note:'',from:meId(),to:(M().find(m=>m.id!==meId())||M()[0]).id,fa:'card',ta:'card'}:S.tx.find(x=>x.id===id);
   const acc=(idn,v)=>'<select id="'+idn+'"><option value="card"'+((v||'card')==='card'?' selected':'')+'>card</option><option value="cash"'+(v==='cash'?' selected':'')+'>numerar</option></select>';
   const opt=sel=>M().map(m=>'<option value="'+m.id+'"'+(m.id===sel?' selected':'')+'>'+esc(m.name)+'</option>').join('');
-  openSheet('<h2>'+(id==='new'?'Transfer între conturi':'Editează transferul')+'</h2><div class="note">Banii se mută pe loc de la unul la altul, la „Liber” și în contul ales (card sau numerar). Totalul familiei nu se schimbă; scade doar când se trece o cheltuială. Ex. numerar de la tine la ea: De la „tu, numerar” către „ea, numerar”.</div><div class="two"><div class="fld"><label for="f_from">De la</label><select id="f_from">'+opt(t.from)+'</select></div><div class="fld"><label for="f_fa">din</label>'+acc('f_fa',t.fa)+'</div></div><div class="two"><div class="fld"><label for="f_to">Către</label><select id="f_to">'+opt(t.to)+'</select></div><div class="fld"><label for="f_ta">în</label>'+acc('f_ta',t.ta)+'</div></div><div class="fld"><label for="f_amt">Suma (lei)</label><input id="f_amt" class="amtin" inputmode="decimal" placeholder="0" value="'+esc(t.amount)+'" data-focus></div>'+fld('f_note','Notă (opțional)',t.note||'','placeholder="ex. bani pentru rate"')+''+btns('saveXfer',id,'delTx'));
+  openSheet('<h2>'+(id==='new'?'Transfer între conturi':'Editează transferul')+'</h2><div class="note">Banii se mută pe loc de la unul la altul, la „Liber” și în contul ales (card sau numerar). Totalul familiei nu se schimbă; scade doar când se trece o cheltuială. Ex. numerar de la tine la ea: De la „tu, numerar” către „ea, numerar”.</div><div class="two"><div class="fld"><label for="f_from">De la</label><select id="f_from">'+opt(t.from)+'</select></div><div class="fld"><label for="f_fa">din</label>'+acc('f_fa',t.fa)+'</div></div><div class="two"><div class="fld"><label for="f_to">Către</label><select id="f_to">'+opt(t.to)+'</select></div><div class="fld"><label for="f_ta">în</label>'+acc('f_ta',t.ta)+'</div></div>'+cardSelHtml('f_cf',t.cf,'De pe cardul (dacă „din” e card)')+cardSelHtml('f_ct',t.ct,'Pe cardul (dacă „în” e card)')+'<div class="fld"><label for="f_amt">Suma (lei)</label><input id="f_amt" class="amtin" inputmode="decimal" placeholder="0" value="'+esc(t.amount)+'" data-focus></div>'+fld('f_note','Notă (opțional)',t.note||'','placeholder="ex. bani pentru rate"')+''+btns('saveXfer',id,'delTx'));
 }
 function sheetCash(id){
   const t=id==='new'?{amount:'',note:'',from:meId(),to:meId()}:S.tx.find(x=>x.id===id);
@@ -1463,7 +1504,7 @@ function act(a,d){
     case 'addCash':sheetCash('new');break;
     case 'cashSpent':sheetCashSpent();break;
     case 'saveCashSpent':{const a=Math.round(num(val('f_amt'))*100)/100;if(!(a>0))return;S.tx.push({id:uid('t'),date:iso(TODAY()),cat:val('f_cat')||'Cheltuieli mărunte',amount:a,note:'Numerar cheltuit (fără detalii)',who:multi()?whoVal():meId(),cash:true});closeSheet();commit();break;}
-    case 'saveCash':{const a=num(val('f_amt'));if(a<=0)return;const fr=val('f_from'),to=val('f_to')||fr;const o={amount:a,from:fr,to:to,who:fr,note:val('f_note').trim(),cat:'Numerar',type:'cash'};if(d.id==='new')S.tx.push(Object.assign({id:uid('t'),date:iso(TODAY())},o));else Object.assign(find(S.tx),o);closeSheet();commit();break;}
+    case 'saveCash':{const a=num(val('f_amt'));if(a<=0)return;const fr=val('f_from'),to=val('f_to')||fr;const o={amount:a,from:fr,to:to,card:cardVal('f_card'),who:fr,note:val('f_note').trim(),cat:'Numerar',type:'cash'};if(d.id==='new')S.tx.push(Object.assign({id:uid('t'),date:iso(TODAY())},o));else Object.assign(find(S.tx),o);closeSheet();commit();break;}
     case 'quickList':sheetQuickList();break;
     case 'addQuick':sheetQuick('new');break;
     case 'editQuick':sheetQuick(d.id);break;
@@ -1471,15 +1512,15 @@ function act(a,d){
     case 'delQuick':S.quick=S.quick.filter(x=>x.id!==d.id);closeSheet();commit();break;
     case 'quickAdd':{const q=find(S.quick);S.tx.push({id:uid('t'),date:iso(TODAY()),cat:q.cat,amount:q.amount,note:q.name,who:meId(),cash:!!q.cash});commit();break;}
     case 'addXfer':sheetXfer('new');break;
-    case 'saveXfer':{const a=num(val('f_amt'));const fr=val('f_from'),to=val('f_to'),fa=val('f_fa')||'card',ta=val('f_ta')||'card';if(a<=0||(fr===to&&fa===ta))return;const o={amount:a,from:fr,to:to,fa:fa,ta:ta,who:fr,note:val('f_note').trim(),cat:'Transfer',type:'transfer'};if(d.id==='new')S.tx.push(Object.assign({id:uid('t'),date:iso(TODAY())},o));else Object.assign(find(S.tx),o);closeSheet();commit();break;}
+    case 'saveXfer':{const a=num(val('f_amt'));const fr=val('f_from'),to=val('f_to'),fa=val('f_fa')||'card',ta=val('f_ta')||'card';const cf=cardVal('f_cf'),ct=cardVal('f_ct');if(a<=0||(fr===to&&fa===ta&&!(fa==='card'&&cf&&ct&&cf!==ct)))return;const o={amount:a,from:fr,to:to,fa:fa,ta:ta,cf:cf,ct:ct,who:fr,note:val('f_note').trim(),cat:'Transfer',type:'transfer'};if(d.id==='new')S.tx.push(Object.assign({id:uid('t'),date:iso(TODAY())},o));else Object.assign(find(S.tx),o);closeSheet();commit();break;}
     case 'saveTx':{
       let amt=num(val('f_amt'));if(amt<=0){return;}
       const txc=val('f_cur')||'RON';let txm={cur:'RON',curAmt:null,rate:null};
       if(txc!=='RON'){const oldT=d.id==='new'?null:find(S.tx);const rt=(oldT&&oldT.cur===txc&&oldT.curAmt===amt&&oldT.rate)?oldT.rate:fxRate(txc);if(!rt){fxHint();fxLoad(true);return;}txm={cur:txc,curAmt:amt,rate:rt};amt=fxr2(amt*rt);}
       const catEl=document.querySelector('input[name=cat]:checked');const cat=catEl?catEl.value:'Altele';
       let tid=d.id;const pdate=(def)=>{const v=val('f_date');return (v&&v<=iso(TODAY()))?v:(def||iso(TODAY()));};
-      if(d.id==='new'){tid=uid('t');S.tx.push({id:tid,date:pdate(),cat:cat,amount:amt,note:val('f_note').trim(),who:whoVal(),cash:chk('f_cash'),refund:chk('f_refund')||undefined,owner:val('f_owner').trim()||undefined,cur:txm.cur,curAmt:txm.curAmt,rate:txm.rate});}
-      else{const t=find(S.tx);t.date=pdate(t.date);t.refund=chk('f_refund')||undefined;t.owner=val('f_owner').trim()||undefined;if(!t.refund)t.refunded=null;t.amount=amt;t.cur=txm.cur;t.curAmt=txm.curAmt;t.rate=txm.rate;t.cat=cat;t.note=val('f_note').trim();t.who=whoVal();t.cash=chk('f_cash');}
+      if(d.id==='new'){tid=uid('t');S.tx.push({id:tid,date:pdate(),cat:cat,amount:amt,note:val('f_note').trim(),who:whoVal(),cash:chk('f_cash'),card:chk('f_cash')?undefined:cardVal('f_card'),refund:chk('f_refund')||undefined,owner:val('f_owner').trim()||undefined,cur:txm.cur,curAmt:txm.curAmt,rate:txm.rate});}
+      else{const t=find(S.tx);t.date=pdate(t.date);t.card=chk('f_cash')?undefined:cardVal('f_card');t.refund=chk('f_refund')||undefined;t.owner=val('f_owner').trim()||undefined;if(!t.refund)t.refunded=null;t.amount=amt;t.cur=txm.cur;t.curAmt=txm.curAmt;t.rate=txm.rate;t.cat=cat;t.note=val('f_note').trim();t.who=whoVal();t.cash=chk('f_cash');}
       if(ui.pendImg){const t=S.tx.find(x=>x.id===tid);t.img=true;IMG.put('t:'+tid,ui.pendImg).catch(()=>{});ui.pendImg=null;}
       closeSheet();commit();break;}
     case 'viewImg':{IMG.get('t:'+d.id).then(v=>{const b=document.getElementById('imgbox');if(b)b.innerHTML=v?'<img alt="Bon" style="max-width:100%;border-radius:10px" src="'+v+'"><br><button class="link" data-action="rmImg" data-id="'+d.id+'">Șterge poza</button>':'Poza nu e pe acest telefon (se păstrează doar pe cel care a făcut-o).';}).catch(()=>{});break;}
@@ -1519,7 +1560,7 @@ function act(a,d){
     case 'saveFixed':{
       const name=val('f_name').trim();if(!name)return;
       const pr=val('f_paid').trim();
-      const o={name:name,cat:val('f_cat').trim()||'Altele',est:num(val('f_est')),paid:pr===''?null:num(pr),who:whoVal(),auto:chk('f_auto'),varies:chk('f_var'),cash:chk('f_cash'),due:(()=>{const n=Math.round(num(val('f_due')));return n>=1&&n<=31?n:null;})(),until:val('f_until')||'',skipNext:chk('f_skip'),note:val('f_fnote').trim()};
+      const o={name:name,cat:val('f_cat').trim()||'Altele',est:num(val('f_est')),paid:pr===''?null:num(pr),who:whoVal(),auto:chk('f_auto'),varies:chk('f_var'),cash:chk('f_cash'),card:cardVal('f_card'),due:(()=>{const n=Math.round(num(val('f_due')));return n>=1&&n<=31?n:null;})(),until:val('f_until')||'',skipNext:chk('f_skip'),note:val('f_fnote').trim()};
       const cur=val('f_cur')||'RON';const old=d.id==='new'?null:find(S.fixed);
       if(cur==='RON'){o.cur='RON';o.curAmt=null;o.paidCur=null;o.paidRate=null;}
       else{
@@ -1578,7 +1619,7 @@ function act(a,d){
       const name=val('f_name').trim();if(!name)return;
       const dy=Math.round(num(val('f_day')));
       const kind=val('f_kind')||'salary';if(kind==='once'&&!name)return;const fe=document.getElementById('f_fund');
-      const o={name:name,amount:num(val('f_amt')),day:dy>=1&&dy<=31?dy:null,who:whoVal(),mayDelay:chk('f_late')||kind==='irregular',kind:kind,fundId:kind==='draw'&&fe?fe.value:null,expect:val('f_expect')||null};
+      const o={name:name,amount:num(val('f_amt')),day:dy>=1&&dy<=31?dy:null,who:whoVal(),mayDelay:chk('f_late')||kind==='irregular',kind:kind,fundId:kind==='draw'&&fe?fe.value:null,expect:val('f_expect')||null,cash:val('f_acct')==='cash',card:(val('f_acct')&&val('f_acct')!=='cash'&&val('f_acct')!=='card')?val('f_acct'):undefined};
       const rec=chk('f_rec');
       if(d.id==='new'){const n=Object.assign({id:uid('i'),received:false,took:0},o);S.incomes.push(n);setReceived(S,n,rec);}
       else{const n=find(S.incomes);if(n.received&&(n.kind!==o.kind||n.fundId!==o.fundId||n.amount!==o.amount))setReceived(S,n,false);Object.assign(n,o);setReceived(S,n,rec);}
@@ -1655,6 +1696,19 @@ function act(a,d){
       S.tx.push({id:uid('t'),date:dt,cat:'Taxe anuale',amount:amt,note:a.name+(String(fy)!==dt.slice(0,4)?' (pentru '+fy+')':''),who:multi()?whoVal():(a.who||meId()),cash:false,annual:a.id,fy:fy});
       a.lastPaid=dt;a.paidFor=fy;a.due=iso(new Date(fy+1,dd.getMonth(),dd.getDate()));closeSheet();commit();break;}
     case 'weekBud':sheetWeekBud();break;
+    case 'cardsSheet':sheetCards();break;
+    case 'editCard':sheetCard(d.id);break;
+    case 'saveCard':{const name=val('f_name').trim();if(!name)return;const Bt=val('f_bal').trim();
+      if(!S.cards)S.cards=[];const L0=cardLedger(S);let c;
+      if(d.id==='new'){c={id:uid('k'),name:name,open:0,main:S.cards.length===0};S.cards.push(c);}else c=find(S.cards);
+      c.name=name;if(chk('f_main')){S.cards.forEach(x=>{x.main=false;});c.main=true;}
+      if(!S.cards.some(x=>x.main))S.cards[0].main=true;
+      const L1=cardLedger(S);
+      S.cards.forEach(x=>{if(x===c)return;if(L0&&L0.bal[x.id]!=null)x.open=Math.round((L0.bal[x.id]-L1.flow[x.id])*100)/100;});
+      c.open=Math.round(((Bt===''?0:num(Bt))-L1.flow[c.id])*100)/100;
+      closeSheet();commit();setTimeout(sheetCards,120);break;}
+    case 'delCard':{const L0=cardLedger(S);S.cards=S.cards.filter(x=>x.id!==d.id);if(S.cards.length&&!S.cards.some(x=>x.main))S.cards[0].main=true;
+      const L1=cardLedger(S);if(L0&&L1)S.cards.forEach(x=>{x.open=Math.round((L0.bal[x.id]-L1.flow[x.id])*100)/100;});closeSheet();commit();setTimeout(sheetCards,120);break;}
     case 'refundGot':{const t=S.tx.find(x=>x.id===d.id);if(!t)break;openSheet('<h2>Ai primit banii înapoi?</h2><div class="note">'+esc(t.note||t.cat)+(t.owner?' · '+esc(t.owner):'')+' · '+fmt(t.amount)+' lei. Banii revin pe card (sau în numerar) și în Liber.</div><div class="actions"><button class="btn" data-action="refundOk" data-id="'+t.id+'">Da, am primit '+fmt(t.amount)+'</button><button class="btn ghost" data-action="refundNo" data-id="'+t.id+'">Nu se mai returnează</button><button class="btn ghost" data-action="close">Anulează</button></div>');break;}
     case 'refundOk':{const t=find(S.tx);if(t)t.refunded=iso(TODAY());closeSheet();commit();break;}
     case 'refundNo':{const t=find(S.tx);if(t){t.refund=undefined;t.refunded=null;}closeSheet();commit();break;}
@@ -1834,7 +1888,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#sheet').hidden
 const SBC=window.__SB__||{url:'https://kxumndvaegvcbftnodnd.supabase.co',key:'sb_publishable_K7oeDJTSKuaoJYqHSgVREQ_CLlHA-Jz'};
 const SESS_KEY='pb-session-v1',SYNC_KEY='pb-sync-v1',LOCAL_KEY='pb-local-ok';
 const EPOCH='1970-01-01T00:00:00.000Z';
-const KINDS={annual:'annual',income:'incomes',fixed:'fixed',rate:'rates',budget:'budgets',tx:'tx',fund:'funds',hist:'hist',quick:'quick'};
+const KINDS={card:'cards',annual:'annual',income:'incomes',fixed:'fixed',rate:'rates',budget:'budgets',tx:'tx',fund:'funds',hist:'hist',quick:'quick'};
 const rd=k=>{try{return JSON.parse(localStorage.getItem(k));}catch(e){return null;}};
 const wr=(k,v)=>{try{if(v==null)localStorage.removeItem(k);else localStorage.setItem(k,JSON.stringify(v));}catch(e){}};
 let sess=rd(SESS_KEY);
@@ -2099,7 +2153,7 @@ function showHh(msg){
     +'<button class="link" data-action="logout">Ieși din cont</button>');
 }
 function emptyState(){
-  return {v:2,household:{name:'Gospodăria mea',members:[{id:'m1',name:'Eu'}]},settings:{payday:25,grace:5,cycleStart:iso(TODAY())},incomes:[],fixed:[],rates:[],budgets:[],tx:[],funds:[],hist:[],quick:[],annual:[]};
+  return {v:2,household:{name:'Gospodăria mea',members:[{id:'m1',name:'Eu'}]},settings:{payday:25,grace:5,cycleStart:iso(TODAY())},incomes:[],fixed:[],rates:[],budgets:[],tx:[],funds:[],hist:[],quick:[],annual:[],cards:[]};
 }
 async function doAuth(signup){
   const email=val('a_email').trim(),pw=val('a_pass');
